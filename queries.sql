@@ -9,5 +9,21 @@ where rush_attempt=1
 group by ydstogo;
 
 
-select  week, play_id, home_team, away_team, posteam, epa
-from plays
+-- Plays enumerated within each week starting at 1
+-- BUF-only plays with per-week sequential numbering (BUF games only)
+SELECT
+	week,
+	ROW_NUMBER() OVER (
+		PARTITION BY week
+		ORDER BY play_id
+	) AS buf_play_number_in_week,
+	play_id,
+	home_team,
+	away_team,
+	posteam,
+	epa
+FROM plays
+WHERE home_team = 'BUF'
+   OR away_team = 'BUF'
+   OR posteam = 'BUF'
+ORDER BY week, buf_play_number_in_week;
