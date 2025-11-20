@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>NFL EPA Per Play by Week</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+  <style>
+    :root { --bg:#0f1115; --panel:#1d2129; --accent:#4fa3ff; --grid:#2a303a; --text:#e3e6eb; --muted:#8b94a3; }
+    body { font-family: Inter, system-ui, sans-serif; margin:0; background:var(--bg); color:var(--text); }
+    header { padding:1rem 1.5rem; display:flex; flex-wrap:wrap; align-items:center; gap:1rem; background:var(--panel); box-shadow:0 2px 4px rgba(0,0,0,.4); }
+    h1 { font-size:1.25rem; margin:0; font-weight:600; letter-spacing:.5px; }
+    select, button { background:var(--panel); color:var(--text); border:1px solid var(--grid); padding:.5rem .75rem; border-radius:6px; font-size:.9rem; cursor:pointer; }
+    select:focus, button:focus { outline:2px solid var(--accent); }
+    main { padding:1rem 1.5rem; }
+    #chart { width:100%; height:70vh; position:relative; }
+    .tooltip { position:absolute; pointer-events:none; background:#111c; color:var(--text); padding:.5rem .6rem; font-size:.75rem; border:1px solid var(--grid); border-radius:4px; backdrop-filter:blur(4px); }
+    .legend { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.5rem; }
+    .legend-item { display:flex; align-items:center; gap:.25rem; font-size:.7rem; background:var(--panel); padding:.25rem .5rem; border-radius:3px; }
+    .legend-swatch { width:12px; height:12px; border-radius:2px; }
+    footer { padding:1rem; font-size:.7rem; color:var(--muted); text-align:center; }
+    .loading { font-size:.9rem; color:var(--muted); }
+    .controls-group { display:flex; gap:.75rem; flex-wrap:wrap; align-items:center; }
+    a { color:var(--accent); text-decoration:none; }
+    a:hover { text-decoration:underline; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>NFL Expected Points Added (EPA) Per Play</h1>
+    <div class="controls-group">
+      <label>Week: <select id="weekSelect"></select></label>
+      <label>Team Filter: <select id="teamSelect"><option value="">All</option></select></label>
+      <button id="resetBtn" title="Reset filters">Reset</button>
+    </div>
+    <div class="controls-group">
+      <span id="stats" class="muted" style="font-size:.75rem;"></span>
+    </div>
+  </header>
+  <main>
+    <div id="chart"></div>
+    <div id="legend" class="legend"></div>
+    <div id="status" class="loading">Loading data...</div>
+  </main>
+  <footer>
+    Data source: local CSV (`donzo.csv`). EPA visualized per play. <br />
+    If performance is slow, create a reduced CSV with only needed columns: aweek, play_id, home_team, away_team, posteam, epa.
+  </footer>
+
+<script>
+(async function() {
+  const csvPath = 'donzo.csv'; // expects columns: aweek, play_id, home_team, away_team, posteam, epa
+  const weekSelect = document.getElementById('weekSelect');
+  const teamSelect = document.getElementById('teamSelect');
+  const chartEl = document.getElementById('chart');
+  const legendEl = document.getElementById('legend');
+  const statusEl = document.getElementById('status');
+  const statsEl = document.getElementById('stats');
+  const resetBtn = document.getElementById('resetBtn');
+
+  let raw;
+  try {
+    raw = await d3.csv(csvPath, d3.autoType);
+  } catch (e) {
+    statusEl.textContent = 'Failed to load CSV: ' + e.message;
+    console.error(e);
+    return;
+  }
+  if(!raw || !raw.length) { statusEl.textContent = 'CSV empty or unreadable.'; return; }
+
+  // Normalize columns
+  raw.forEach(d => {
+    d.week = d.aweek !== undefined ? +d.aweek : (d.week !== undefined ? +d.week : null);
+    d.play_number_in_week = d.play_id !== undefined ? +d.play_id : (d.play_number_in_week || null);
+    d.epa = +d.epa;
+    d.posteam = d.posteam && d.posteam !== 'NULL' ? d.posteam : null;
+  });
+
+  // Distinct weeks & teams
+  const weeks = Array.from(new Set(raw.map(d => d.week).filter(v => v !== null))).sort((a,b)=>a-b);
+  const teams = Array.from(new Set(raw.map(d => d.posteam).filter(Boolean))).sort();
+
+  weekSelect.innerHTML = weeks.map(w => `<option value="${w}">${w}</option>`).join('');
+  teamSelect.innerHTML += teams.map(t => `<option value="${t}">${t}</option>`).join('');
+
+  resetBtn.addEventListener('click', () => { weekSelect.selectedIndex = 0; teamSelect.selectedIndex = 0; render(); });
+  weekSelect.addEventListener('change', render);
+  teamSelect.addEventListener('change', render);
+
+  const colorScale = d3.scaleOrdinal()
+    .domain(teams)
+    .range(d3.schemeTableau10.concat(d3.schemeSet3));
+
+  function renderLegend(currentTeams) {
+    legendEl.innerHTML = '';
+    currentTeams.slice(0,40).forEach(team => {
+      const div = document.createElement('div');
+      div.className = 'legend-item';
+      div.innerHTML = `<span class='legend-swatch' style='background:${colorScale(team)}'></span>${team}`;
+      legendEl.appendChild(div);
+    });
+  }
+
+  function render() {
+    const week = +weekSelect.value;
+    const teamFilter = teamSelect.value || null;
+    const filtered = raw.filter(d => d.week === week && (!teamFilter || d.posteam === teamFilter));
+    statusEl.textContent = filtered.length ? '' : 'No plays for selection.';
+
+    chartEl.innerHTML = '';
+    const margin = {top:20,right:20,bottom:40,left:50};
+    const width = chartEl.clientWidth - margin.left - margin.right;
+    const height = chartEl.clientHeight - margin.top - margin.bottom;
+
+    const svg = d3.select(chartEl).append('svg')
+      .attr('width', width + margin.left + margin.right)
+      .attr('height', height + margin.top + margin.bottom);
+
+    const g = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
+
+    // X: play order within week (play_number_in_week may be non-sequential; fallback to index)
+    const xExtent = d3.extent(filtered, d => d.play_number_in_week);
+    const xScale = d3.scaleLinear()
+      .domain(xExtent.every(v => v !== undefined && v !== null) ? xExtent : [0, filtered.length])
+      .range([0, width]).nice();
+
+    const yExtent = d3.extent(filtered, d => d.epa);
+    const yPad = 0.3 * (yExtent[1]-yExtent[0] || 1);
+    const yScale = d3.scaleLinear()
+      .domain([yExtent[0]-yPad, yExtent[1]+yPad])
+      .range([height, 0]);
+
+    const xAxis = d3.axisBottom(xScale).ticks(10);
+    const yAxis = d3.axisLeft(yScale).ticks(8);
+
+    g.append('g').attr('transform', `translate(0,${height})`).call(xAxis);
+    g.append('g').call(yAxis);
+
+    g.append('text').attr('x', width/2).attr('y', height+32).attr('text-anchor','middle').attr('fill','var(--muted)').text('Play Number In Week');
+    g.append('text').attr('x', -40).attr('y', -8).attr('fill','var(--muted)').text('EPA');
+
+    // Gridlines
+    g.append('g').selectAll('.hline').data(yScale.ticks(8)).enter().append('line')
+      .attr('x1',0).attr('x2',width).attr('y1',d=>yScale(d)).attr('y2',d=>yScale(d))
+      .attr('stroke','var(--grid)').attr('stroke-width',0.5).attr('opacity',0.4);
+
+    // Tooltip
+    const tooltip = d3.select(chartEl).append('div').attr('class','tooltip').style('opacity',0);
+
+    // Points
+    g.selectAll('circle').data(filtered).enter().append('circle')
+      .attr('cx', (d,i)=> xScale(d.play_number_in_week ?? i))
+      .attr('cy', d=> yScale(d.epa))
+      .attr('r', 4)
+      .attr('fill', d=> colorScale(d.posteam))
+      .attr('opacity',0.85)
+      .on('mouseenter', function(event,d){
+        tooltip.style('opacity',1)
+          .html(`<strong>Team:</strong> ${d.posteam || 'NA'}<br><strong>EPA:</strong> ${d.epa.toFixed(3)}<br><strong>Play#:</strong> ${d.play_number_in_week ?? 'idx'}<br><strong>Week:</strong> ${d.week}`);
+      })
+      .on('mousemove', function(event){
+        tooltip.style('left', (event.offsetX + 12) + 'px')
+               .style('top', (event.offsetY + 12) + 'px');
+      })
+      .on('mouseleave', function(){ tooltip.style('opacity',0); });
+
+    // Zero line
+    g.append('line')
+      .attr('x1',0).attr('x2',width)
+      .attr('y1', yScale(0)).attr('y2', yScale(0))
+      .attr('stroke','var(--accent)').attr('stroke-width',1).attr('stroke-dasharray','4 4').attr('opacity',0.7);
+
+    // Stats
+    if(filtered.length){
+      const avgEPA = d3.mean(filtered, d=>d.epa);
+      const sumEPA = d3.sum(filtered, d=>d.epa);
+      statsEl.textContent = `Week ${week}: Plays ${filtered.length} | Avg EPA ${avgEPA.toFixed(3)} | Sum EPA ${sumEPA.toFixed(2)}`;
+    } else {
+      statsEl.textContent = '';
+    }
+
+    const teamsShown = Array.from(new Set(filtered.map(d=>d.posteam).filter(Boolean))).sort();
+    renderLegend(teamsShown);
+  }
+
+  // Initial render
+  if(weeks.length){ weekSelect.value = weeks[0]; }
+  render();
+})();
+</script>
+</body>
+</html>
